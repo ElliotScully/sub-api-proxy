@@ -90,7 +90,7 @@ pub(crate) async fn send(request: wreq::RequestBuilder, limit: Duration) -> Resu
     .map_err(|_| ProbeError::Timeout)?
 }
 
-/// Internal signal: the Claude account has no five-hour window.
+/// Internal signal: the account's plan has no five-hour window (Claude Ultra, Codex Pro Lite).
 pub const FIVE_HOUR_ABSENT: &str = "claude-five-hour-absent";
 
 pub(crate) fn claude_headers(request: wreq::RequestBuilder) -> wreq::RequestBuilder {
@@ -234,6 +234,14 @@ fn signals(raw: &[u8], claude: bool) -> Result<BTreeMap<String, String>, ProbeEr
                 out.insert(signal.into(), v.to_string());
             }
         }
+        // Pro Lite reports only a weekly primary window and a null secondary. Without
+        // this, a five-hour reading from before an upgrade lingers until its reset.
+        let rate_limit = &value["rate_limit"];
+        if rate_limit.get("secondary_window").is_some_and(Value::is_null)
+            && rate_limit["primary_window"]["limit_window_seconds"].as_u64() == Some(604_800)
+        {
+            out.insert(FIVE_HOUR_ABSENT.into(), "true".into());
+        }
         if let Some(plan) = value["plan_type"]
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
@@ -350,6 +358,23 @@ mod tests {
             signals(br#"{"five_hour":{"utilization":101}}"#, true),
             Err(ProbeError::InvalidResponse)
         );
+    }
+
+    #[test]
+    fn usage_probe_codex_weekly_only_means_no_five_hour_limit() {
+        let weekly_only = br#"{"plan_type":"prolite","rate_limit":{"allowed":true,"limit_reached":false,
+            "primary_window":{"used_percent":0,"limit_window_seconds":604800,"reset_at":1900000000},
+            "secondary_window":null}}"#;
+        let result = signals(weekly_only, false).unwrap();
+        assert_eq!(result.get(FIVE_HOUR_ABSENT).map(String::as_str), Some("true"));
+        assert_eq!(result.get("x-codex-primary-window-minutes").map(String::as_str), Some("10080"));
+
+        let both = br#"{"rate_limit":{"primary_window":{"used_percent":5,"limit_window_seconds":18000},
+            "secondary_window":{"used_percent":1,"limit_window_seconds":604800}}}"#;
+        assert!(!signals(both, false).unwrap().contains_key(FIVE_HOUR_ABSENT));
+        // A missing secondary is not proof; only an explicit null is.
+        let partial = br#"{"rate_limit":{"primary_window":{"used_percent":5,"limit_window_seconds":604800}}}"#;
+        assert!(!signals(partial, false).unwrap().contains_key(FIVE_HOUR_ABSENT));
     }
 
     #[test]
