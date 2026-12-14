@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-use crate::log::{cursor, name, record, write};
+use crate::log::{cursor, log_floor, name, record, write};
 use crate::{Error, Result, Store};
 
 #[derive(Serialize, Deserialize)]
@@ -72,6 +72,17 @@ pub(crate) fn validate_record(c: &Change, value: &Value) -> Result<()> {
     }
     Ok(())
 }
+/// What [`Store::thread_changes`] found.
+#[derive(Debug)]
+pub struct ThreadChanges {
+    /// The cursor these changes bring a copy up to.
+    pub through: SyncCursor,
+    /// Current records of the threads written, in key order.
+    pub threads: Vec<ThreadRecord>,
+    /// Threads written and since deleted.
+    pub deleted: usize,
+}
+
 fn records<T: DeserializeOwned>(conn: &Connection, table: Table) -> Result<Vec<T>> {
     let mut stmt = conn.prepare(&format!("SELECT value FROM {} ORDER BY key", name(table)))?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
@@ -197,6 +208,53 @@ impl Store {
     }
     pub fn threads(&self) -> Result<Vec<ThreadRecord>> {
         records(&*self.connection()?, Table::Threads)
+    }
+    /// Every thread record, with the log cursor it reflects: pass that cursor to
+    /// [`Store::thread_changes`] to read only what changes after it.
+    pub fn threads_at(&self) -> Result<(SyncCursor, Vec<ThreadRecord>)> {
+        let conn = self.connection()?;
+        Ok((cursor(&conn)?, records(&conn, Table::Threads)?))
+    }
+    /// The threads written since `since`, and the cursor they bring a copy up to. Every
+    /// thread write, local or synced, logs its change in the same transaction, so this
+    /// keeps an in-memory copy current without rereading the table. `None` when
+    /// compaction already pruned changes after `since`: reread everything instead.
+    pub fn thread_changes(&self, since: &SyncCursor) -> Result<Option<ThreadChanges>> {
+        let conn = self.connection()?;
+        if log_floor(&conn)?
+            .iter()
+            .any(|(origin, seq)| since.get(origin).copied().unwrap_or(0) < *seq)
+        {
+            return Ok(None);
+        }
+        let through = cursor(&conn)?;
+        // Seeks through UNIQUE(origin, seq) and decodes only the table and key.
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT json_extract(value,'$.key') FROM op_log \
+             WHERE origin=?1 AND seq>?2 AND json_extract(value,'$.table')='threads'",
+        )?;
+        let mut keys = std::collections::BTreeSet::new();
+        for (origin, seq) in &through {
+            let after = since.get(origin).copied().unwrap_or(0);
+            if *seq > after {
+                let rows = stmt.query_map(params![origin.0, after as i64], |r| r.get::<_, String>(0))?;
+                for key in rows {
+                    keys.insert(key?);
+                }
+            }
+        }
+        let mut changes = ThreadChanges {
+            through,
+            threads: Vec::new(),
+            deleted: 0,
+        };
+        for key in keys {
+            match record(&conn, Table::Threads, &key)? {
+                Some(value) => changes.threads.push(serde_json::from_value(value)?),
+                None => changes.deleted += 1,
+            }
+        }
+        Ok(Some(changes))
     }
     pub fn delete_thread(&self, key: &ThreadKey) -> Result<()> {
         self.transaction(|tx| {

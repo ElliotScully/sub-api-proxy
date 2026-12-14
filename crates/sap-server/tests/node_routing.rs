@@ -1256,3 +1256,75 @@ async fn zero_length_codex_window_is_dropped_and_the_forecast_finishes() {
     assert!(kinds.contains(&WindowKind::Weekly), "{kinds:?}");
     assert!(!kinds.iter().any(|k| matches!(k, WindowKind::Other(_))), "{kinds:?}");
 }
+
+async fn eventually(check: impl Fn() -> bool) {
+    let started = std::time::Instant::now();
+    while !check() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "registry never caught up"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn threads_synced_from_a_peer_reach_the_registry() {
+    use sap_core::ids::{NodeId, ThreadKey};
+    use sap_core::sync::ChangeLog;
+    use sap_core::thread::{Assignment, ClientKind, LineageKind, ThreadRecord};
+    let f = Fixture::new(Provider::Claude);
+    // A second handle on the node's database, standing in for the sync agent.
+    let local = sap_store::Store::open(f.dir.join("state.sqlite"), NodeId("local".into()), Default::default()).unwrap();
+    let peer = sap_store::Store::open_in_memory(NodeId("peer".into())).unwrap();
+    let sync = || {
+        let batch = peer.changes_since(&local.cursor().unwrap(), 1000).unwrap();
+        local.apply_remote(&batch.changes).unwrap();
+    };
+    let key = ThreadKey::new(Provider::Claude, "from-peer");
+    let mut record = ThreadRecord {
+        key: key.clone(),
+        client: ClientKind::ClaudeCode,
+        lineage: LineageKind::Root,
+        root_session: "from-peer".into(),
+        parent: None,
+        client_host: None,
+        agent_label: None,
+        title: None,
+        assignment: None,
+        compaction_generation: 0,
+        last_response_id: None,
+        first_seen: sap_core::Utc::now(),
+        last_seen: sap_core::Utc::now(),
+        serving_node: Some(NodeId("peer".into())),
+        open_streams: 0,
+        usage: Default::default(),
+    };
+    let view = |node: &Arc<sap_server::Node>| node.threads(false).into_iter().find(|t| t.key == key);
+
+    peer.put_thread(record.clone()).unwrap();
+    sync();
+    eventually(|| view(&f.node).is_some()).await;
+
+    // Later edits from the peer arrive too, after the first pass has set the cursor.
+    record.last_seen += chrono::Duration::seconds(1);
+    record.title = Some("renamed on the peer".into());
+    record.assignment = Some(Assignment {
+        account: AccountId("claude:peer-account".into()),
+        reason: sap_core::routing::Reason::Kept,
+        at: sap_core::Utc::now(),
+    });
+    peer.put_thread(record.clone()).unwrap();
+    sync();
+    eventually(|| {
+        view(&f.node).is_some_and(|t| {
+            t.title.as_deref() == Some("renamed on the peer") && t.account.is_some_and(|a| a.0 == "claude:peer-account")
+        })
+    })
+    .await;
+
+    // So do deletions.
+    peer.delete_thread(&key).unwrap();
+    sync();
+    eventually(|| view(&f.node).is_none()).await;
+}

@@ -54,12 +54,59 @@ impl Node {
     }
 }
 
+/// A full pass rereads every thread. It runs at startup, after deletions, when the
+/// log was pruned past the cursor, and this often regardless, to settle anything an
+/// incremental pass cannot see, such as registry evictions.
+const FULL_RECONCILE: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// How far the registry reflects the store's threads.
+pub(crate) struct Reconciled {
+    through: sap_core::sync::SyncCursor,
+    full_at: std::time::Instant,
+}
+
 impl Node {
+    /// Brings the registry up to date with the store, which peers' synced threads,
+    /// assignments and deletions reach first. Runs every second and on every change,
+    /// so it reads only the threads written since the last pass.
     pub(crate) fn reconcile(&self) -> anyhow::Result<()> {
-        use std::collections::BTreeSet;
-        let records = self.store.threads()?;
-        let mut state = self.lock();
-        for record in &records {
+        let mut reconciled = self
+            .reconciled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let incremental = match reconciled.as_ref() {
+            Some(r) if r.full_at.elapsed() < FULL_RECONCILE => self
+                .store
+                .thread_changes(&r.through)?
+                .filter(|changes| changes.deleted == 0),
+            _ => None,
+        };
+        match incremental {
+            Some(changes) => {
+                let mut state = self.lock();
+                Self::note_moves(&mut state, &changes.threads);
+                state.registry.import(changes.threads);
+                if let Some(r) = reconciled.as_mut() {
+                    r.through = changes.through;
+                }
+            }
+            None => {
+                let (through, records) = self.store.threads_at()?;
+                self.reconcile_all(records);
+                *reconciled = Some(Reconciled {
+                    through,
+                    full_at: std::time::Instant::now(),
+                });
+            }
+        }
+        drop(reconciled);
+        self.merge_peer_account_state()
+    }
+
+    /// Applies assignments from stored records, marking threads whose account moved
+    /// so their next request resends context.
+    fn note_moves(state: &mut crate::node::State, records: &[sap_core::thread::ThreadRecord]) {
+        for record in records {
             if let Some(assignment) = &record.assignment {
                 let moved = state
                     .registry
@@ -72,6 +119,12 @@ impl Node {
                 state.registry.assign(&record.key, assignment.clone());
             }
         }
+    }
+
+    fn reconcile_all(&self, records: Vec<sap_core::thread::ThreadRecord>) {
+        use std::collections::BTreeSet;
+        let mut state = self.lock();
+        Self::note_moves(&mut state, &records);
         let stored: BTreeSet<_> = records.iter().map(|r| r.key.clone()).collect();
         let local = state.registry.export();
         if local.iter().any(|r| r.open_streams == 0 && !stored.contains(&r.key)) {
@@ -95,7 +148,13 @@ impl Node {
         state.compacted.retain(|k| retained.contains(k));
         state.resend.retain(|k| retained.contains(k));
         state.persisted.retain(|k, _| retained.contains(k));
-        for account in self.store.accounts()? {
+    }
+
+    /// Takes peers' newer quota state for each account.
+    fn merge_peer_account_state(&self) -> anyhow::Result<()> {
+        let accounts = self.store.accounts()?;
+        let mut state = self.lock();
+        for account in accounts {
             for peer in &self.config.peers {
                 if let Some(value) = self
                     .store

@@ -52,6 +52,13 @@ fn save_clock(conn: &Connection, clock: &Hlc) -> Result<()> {
     )?;
     Ok(())
 }
+/// The highest pruned sequence per origin: history at or below it is gone.
+pub(crate) fn log_floor(conn: &Connection) -> Result<SyncCursor> {
+    let raw: Option<String> = conn
+        .query_row("SELECT value FROM metadata WHERE key='log_floor'", [], |r| r.get(0))
+        .optional()?;
+    Ok(raw.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default())
+}
 pub(crate) fn record(conn: &Connection, table: Table, key: &str) -> Result<Option<Value>> {
     let raw: Option<String> = conn
         .query_row(&format!("SELECT value FROM {} WHERE key=?1", name(table)), [key], |r| {
@@ -395,10 +402,7 @@ impl ChangeLog for Store {
     }
     fn changes_since(&self, since: &SyncCursor, limit: usize) -> Result<ChangeBatch> {
         let conn = self.connection()?;
-        let floor: Option<String> = conn
-            .query_row("SELECT value FROM metadata WHERE key='log_floor'", [], |r| r.get(0))
-            .optional()?;
-        let floor: SyncCursor = floor.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+        let floor = log_floor(&conn)?;
         if floor
             .iter()
             .any(|(origin, seq)| since.get(origin).copied().unwrap_or(0) < *seq)

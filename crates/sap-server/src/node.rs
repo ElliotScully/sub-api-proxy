@@ -63,6 +63,8 @@ pub struct Node {
     pub(crate) forecast: Mutex<crate::forecast::Cache>,
     /// Forecast drain hours per account, for routing; refreshed with the forecast.
     pub(crate) drain_hours: Mutex<std::collections::HashMap<AccountId, f64>>,
+    /// How far the registry reflects the store's threads; `None` until the first pass.
+    pub(crate) reconciled: Mutex<Option<crate::persistence::Reconciled>>,
 }
 impl Node {
     /// Attach the existing management instance and its loopback-only password.
@@ -248,6 +250,7 @@ pub fn install(rt: &Arc<Runtime>, path: &std::path::Path) -> anyhow::Result<Arc<
         self_weak: weak.clone(),
         forecast: Mutex::default(),
         drain_hours: Mutex::default(),
+        reconciled: Mutex::default(),
         refresh: Mutex::default(),
         resets: Mutex::default(),
         config,

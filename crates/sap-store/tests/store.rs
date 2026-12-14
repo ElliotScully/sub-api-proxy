@@ -666,3 +666,44 @@ fn pages_merge_origins_in_insertion_order_without_skips() {
     assert_eq!((batch.changes[0].origin.clone(), batch.changes[0].seq), (node("b"), 1));
     assert!(batch.more);
 }
+
+#[test]
+fn thread_changes_reads_only_threads_written_since_the_cursor() {
+    let a = store("a");
+    let b = store("b");
+    let first = thread();
+    a.put_thread(first.clone()).unwrap();
+    a.append_event(event("unrelated", Utc::now())).unwrap();
+    let (since, all) = a.threads_at().unwrap();
+    assert_eq!(all, vec![first.clone()]);
+    let unchanged = a.thread_changes(&since).unwrap().unwrap();
+    assert!(unchanged.threads.is_empty());
+    assert_eq!(unchanged.through, since);
+
+    // A thread written on the peer arrives through sync, alongside a local edit.
+    let mut remote = thread();
+    remote.key = ThreadKey::new(Provider::Claude, "remote");
+    b.put_thread(remote.clone()).unwrap();
+    pull(&b, &a);
+    let mut edited = first.clone();
+    edited.title = Some("edited".into());
+    a.put_thread(edited.clone()).unwrap();
+    let changes = a.thread_changes(&since).unwrap().unwrap();
+    assert_eq!(changes.threads, vec![remote, edited]);
+    assert_eq!(changes.deleted, 0);
+    assert_eq!(changes.through, a.cursor().unwrap());
+
+    // Deletions are counted, not returned.
+    let since = changes.through;
+    a.delete_thread(&first.key).unwrap();
+    let changes = a.thread_changes(&since).unwrap().unwrap();
+    assert!(changes.threads.is_empty());
+    assert_eq!(changes.deleted, 1);
+
+    // Once compaction prunes changes after the cursor, the caller must reread.
+    let future = Utc::now() + Duration::from_secs(20 * 86_400);
+    a.record_peer_ack(&node("b"), &a.cursor().unwrap()).unwrap();
+    a.compact_at(future).unwrap();
+    assert!(a.thread_changes(&SyncCursor::new()).unwrap().is_none());
+    assert!(a.thread_changes(&a.cursor().unwrap()).unwrap().is_some());
+}

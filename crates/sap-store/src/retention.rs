@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use sap_core::ids::NodeId;
 use sap_core::sync::{ChangeOp, SyncCursor, Table};
 use sap_core::thread::ThreadRecord;
@@ -83,10 +83,7 @@ fn mark_pruned(conn: &Connection, pruned: &SyncCursor) -> Result<()> {
     if pruned.is_empty() {
         return Ok(());
     }
-    let raw: Option<String> = conn
-        .query_row("SELECT value FROM metadata WHERE key='log_floor'", [], |r| r.get(0))
-        .optional()?;
-    let mut floor: SyncCursor = raw.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+    let mut floor = crate::log::log_floor(conn)?;
     for (origin, seq) in pruned {
         let old = floor.entry(origin.clone()).or_default();
         *old = (*old).max(*seq);

@@ -13,6 +13,7 @@ use std::time::Duration;
 use rusqlite::Connection;
 use sap_core::ids::NodeId;
 
+pub use domain::ThreadChanges;
 pub use retention::{CompactionReport, Limits};
 
 pub type Result<T> = std::result::Result<T, Error>;
