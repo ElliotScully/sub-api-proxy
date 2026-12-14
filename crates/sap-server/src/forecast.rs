@@ -13,7 +13,7 @@ use sap_core::quota::WindowKind;
 use sap_core::thread::ThreadUsage;
 use sap_core::{DateTime, Utc};
 use sap_forecast::backtest::value_at;
-use sap_forecast::history::{AccountHistory, WindowHistory};
+use sap_forecast::history::{AccountHistory, WindowHistory, next_reset_after};
 use sap_forecast::{Forecaster, Params, PoolModel, PoolParams, STEP_HOURS, Usage, UsageGrid, from_hours, to_hours};
 
 use sap_store::Store;
@@ -54,7 +54,22 @@ fn weight(u: &ThreadUsage) -> f64 {
 
 impl Node {
     pub(crate) fn usage_forecast(&self) -> anyhow::Result<UsageForecast> {
-        let mut cache = self.forecast.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cache = self.forecast.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.forecast_with(cache)
+    }
+
+    /// The periodic refresh. Skipped while another computation holds the cache, so a
+    /// slow forecast cannot stack up a waiting thread every refresh.
+    pub(crate) fn refresh_usage_forecast(&self) -> anyhow::Result<()> {
+        let cache = match self.forecast.try_lock() {
+            Ok(cache) => cache,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+        };
+        self.forecast_with(cache).map(drop)
+    }
+
+    fn forecast_with(&self, mut cache: std::sync::MutexGuard<'_, Cache>) -> anyhow::Result<UsageForecast> {
         if let Some((at, forecast)) = &cache.last
             && at.elapsed() < REFRESH
         {
@@ -238,11 +253,7 @@ fn drain_hours(pool: &PoolModel, a: usize, history: &AccountHistory, now: f64) -
 /// The window's next reset after `now`, rolled forward by its length if the last
 /// reading's reset has passed.
 fn next_reset(window: &WindowHistory, reset: Option<f64>, now: f64) -> Option<f64> {
-    let mut reset = reset?;
-    while reset <= now {
-        reset += window.length_hours?;
-    }
-    Some(reset)
+    next_reset_after(reset?, window.length_hours, now)
 }
 
 fn recent(window: &WindowHistory, now: f64) -> Vec<ForecastPoint> {

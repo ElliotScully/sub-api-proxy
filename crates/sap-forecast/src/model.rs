@@ -149,9 +149,9 @@ struct Running {
 
 impl Running {
     fn roll(&mut self, t: f64) {
-        while let Some(reset) = self.reset_at.filter(|r| *r <= t) {
+        if let Some(reset) = self.reset_at.filter(|r| *r <= t) {
             self.used = 0.0;
-            self.reset_at = self.length.map(|l| reset + l);
+            self.reset_at = crate::history::next_reset_after(reset, self.length, t);
         }
     }
 }

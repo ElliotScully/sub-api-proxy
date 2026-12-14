@@ -88,6 +88,11 @@ impl Node {
         for name in ["primary", "secondary"] {
             let prefix = format!("x-codex-{name}");
             let minutes = get(&format!("{prefix}-window-minutes")).and_then(|s| s.parse::<u32>().ok());
+            // Plans without this window (Codex Pro Lite's secondary) report it as zero
+            // minutes long. It is not a window, and a zero length never rolls forward.
+            if minutes == Some(0) {
+                continue;
+            }
             if let Some(used) = get(&format!("{prefix}-used-percent"))
                 .and_then(|s| s.parse::<f64>().ok())
                 .filter(|v| v.is_finite() && (0.0..=100.0).contains(v))

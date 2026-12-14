@@ -177,3 +177,40 @@ fn pool_reports_demand_no_account_can_take() {
     let unserved = forecast.unserved.last().unwrap().1;
     assert!((unserved - 50.0).abs() < 3.0, "unserved {unserved}");
 }
+
+#[test]
+fn resets_roll_forward_without_looping() {
+    use sap_forecast::history::next_reset_after;
+    assert_eq!(next_reset_after(10.0, Some(5.0), 9.0), Some(10.0));
+    assert_eq!(next_reset_after(10.0, Some(5.0), 10.0), Some(15.0));
+    assert_eq!(next_reset_after(10.0, Some(5.0), 14.9), Some(15.0));
+    assert_eq!(next_reset_after(10.0, Some(5.0), 15.0), Some(20.0));
+    // A reset a year stale lands on the next one in a single step.
+    assert_eq!(
+        next_reset_after(T0, Some(168.0), T0 + 52.0 * 168.0 + 1.0),
+        Some(T0 + 53.0 * 168.0)
+    );
+    // Windows with no usable length do not roll.
+    for length in [None, Some(0.0), Some(-1.0), Some(f64::NAN)] {
+        assert_eq!(next_reset_after(10.0, length, 12.0), None, "{length:?}");
+    }
+}
+
+#[test]
+fn a_zero_length_window_does_not_stall_the_forecast() {
+    let mut history = steady(0.5, 48, T0 + 72.0);
+    history.windows.push(sap_forecast::history::WindowHistory {
+        kind: WindowKind::Other("secondary".into()),
+        length_hours: Some(0.0),
+        samples: vec![sap_forecast::history::Sample {
+            at: T0 + 40.0,
+            used: 0.0,
+            reset_at: Some(T0 + 40.0),
+        }],
+    });
+    let histories = [history];
+    let usage = UsageGrid::new(&[Vec::new()], &[]);
+    let pool = PoolModel::fit(&histories, &usage, T0 + 48.0, PoolParams::default());
+    let forecast = pool.forecast(&histories, T0 + 48.0, 168.0);
+    assert_eq!(forecast.accounts[0].len(), 2);
+}

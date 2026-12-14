@@ -1214,3 +1214,45 @@ async fn node_codex_websocket_turns_stream_and_refresh_activity() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn zero_length_codex_window_is_dropped_and_the_forecast_finishes() {
+    use sap_core::quota::WindowKind;
+    let f = Fixture::new(Provider::Codex);
+    let request = f.request("zero-window", false, false, false);
+    let credential = f.pick(&request);
+    // Codex Pro Lite's response headers report its missing secondary window as zero
+    // minutes long, resetting now. Forecasting that window used to loop forever.
+    f.node.on_observation(
+        &request,
+        &credential,
+        Observation::Quota {
+            observed_at: std::time::SystemTime::now(),
+            signals: [
+                ("x-codex-primary-used-percent".into(), "40".into()),
+                ("x-codex-primary-window-minutes".into(), "10080".into()),
+                ("x-codex-primary-reset-after-seconds".into(), "86400".into()),
+                ("x-codex-secondary-used-percent".into(), "0".into()),
+                ("x-codex-secondary-window-minutes".into(), "0".into()),
+                ("x-codex-secondary-reset-after-seconds".into(), "0".into()),
+            ]
+            .into(),
+        },
+    );
+    let node = f.node.clone();
+    let forecast = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::task::spawn_blocking(move || node.forecast()),
+    )
+    .await
+    .expect("the forecast finishes")
+    .unwrap()
+    .unwrap();
+    let kinds: Vec<_> = forecast
+        .accounts
+        .iter()
+        .flat_map(|a| a.windows.iter().map(|w| w.kind.clone()))
+        .collect();
+    assert!(kinds.contains(&WindowKind::Weekly), "{kinds:?}");
+    assert!(!kinds.iter().any(|k| matches!(k, WindowKind::Other(_))), "{kinds:?}");
+}

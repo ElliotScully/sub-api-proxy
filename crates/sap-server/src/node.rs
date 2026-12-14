@@ -314,7 +314,7 @@ pub fn install(rt: &Arc<Runtime>, path: &std::path::Path) -> anyhow::Result<Arc<
                 // the model, so it runs off the async workers and is not awaited.
                 let forecaster = node.clone();
                 tokio::task::spawn_blocking(move || {
-                    if let Err(e) = forecaster.usage_forecast() {
+                    if let Err(e) = forecaster.refresh_usage_forecast() {
                         tracing::warn!("SAP usage forecast failed: {e:#}");
                     }
                 });

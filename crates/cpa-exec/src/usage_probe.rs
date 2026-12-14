@@ -215,7 +215,10 @@ fn signals(raw: &[u8], claude: bool) -> Result<BTreeMap<String, String>, ProbeEr
             {
                 let prefix = format!("x-codex-{name}");
                 out.insert(format!("{prefix}-used-percent"), used.to_string());
-                if let Some(seconds) = window["limit_window_seconds"].as_u64().filter(|n| *n % 60 == 0) {
+                if let Some(seconds) = window["limit_window_seconds"]
+                    .as_u64()
+                    .filter(|n| *n > 0 && *n % 60 == 0)
+                {
                     out.insert(format!("{prefix}-window-minutes"), (seconds / 60).to_string());
                 }
                 if let Some(reset) = window["reset_at"].as_i64() {

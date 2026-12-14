@@ -14,6 +14,19 @@ pub fn from_hours(hours: f64) -> DateTime<Utc> {
     DateTime::from_timestamp_millis((hours * 3_600_000.0).round() as i64).unwrap_or_default()
 }
 
+/// The first reset after `t`: `reset` itself if it is still ahead, otherwise rolled
+/// forward by whole window lengths. `None` once `reset` has passed and the window has
+/// no positive length to roll by.
+pub fn next_reset_after(reset: f64, length_hours: Option<f64>, t: f64) -> Option<f64> {
+    if reset > t {
+        return Some(reset);
+    }
+    let length = length_hours.filter(|l| l.is_finite() && *l > 0.0)?;
+    // Computed rather than stepped, so a stale reset or a short window costs nothing.
+    let next = reset + (((t - reset) / length).floor() + 1.0) * length;
+    Some(if next > t { next } else { next + length })
+}
+
 /// One reading of a window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sample {
@@ -41,7 +54,9 @@ impl AccountHistory {
     pub fn from_observations(observations: &[QuotaObservation]) -> Self {
         let mut windows: Vec<WindowHistory> = Vec::new();
         for observation in observations {
-            for w in &observation.windows {
+            // Zero-length windows are plans reporting a window they lack; older
+            // readings stored them before ingest dropped them.
+            for w in observation.windows.iter().filter(|w| w.window_minutes != Some(0)) {
                 let sample = Sample {
                     at: to_hours(w.observed_at),
                     used: w.used_percent.clamp(0.0, 100.0),
