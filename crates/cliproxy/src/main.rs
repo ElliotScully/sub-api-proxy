@@ -1292,6 +1292,26 @@ fn app(rt: &Arc<Runtime>, management: &Arc<cpa_server::management::Management>, 
 
 /// `listening` (standalone TUI only) receives the bound address and whether TLS is on.
 #[allow(clippy::too_many_arguments)]
+/// Binds, waiting up to a minute for a configured host address to be assigned. At boot
+/// a service bound to a VPN address such as Tailscale's can start before the interface
+/// is up; failing then only leaves the restart to the service manager.
+async fn bind_when_assigned(host: &str, port: u16) -> io::Result<std::net::TcpListener> {
+    const WAIT: Duration = Duration::from_secs(60);
+    let started = std::time::Instant::now();
+    let mut waiting = false;
+    loop {
+        match bind(host, port) {
+            Err(e) if e.kind() == io::ErrorKind::AddrNotAvailable && !host.is_empty() && started.elapsed() < WAIT => {
+                if !std::mem::replace(&mut waiting, true) {
+                    tracing::info!(host, "listen address not assigned yet; waiting up to a minute");
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
 async fn serve(
     config: Config,
     config_path: PathBuf,
@@ -1319,8 +1339,9 @@ async fn serve(
         None => cpa_core::config::credentials::load(&config),
     };
     tracing::info!(credentials = credentials.len(), "credentials loaded");
-    let listener =
-        bind(&config.host, config.port).with_context(|| format!("binding {}:{}", config.host, config.port))?;
+    let listener = bind_when_assigned(&config.host, config.port)
+        .await
+        .with_context(|| format!("binding {}:{}", config.host, config.port))?;
     let listener = tokio::net::TcpListener::from_std(listener)?;
     // Go `Server.Start`: TLS is validated after the listener is open.
     let tls = cpa_server::listener::tls_acceptor(&config)?;
