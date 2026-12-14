@@ -153,9 +153,13 @@ pub async fn forward(proxy: Proxy, mut request: Request<Body>) -> Response<Body>
             .map_or_else(|| "/".parse().unwrap(), |p| p.as_str().parse().unwrap());
         *request.version_mut() = http::Version::HTTP_11;
         let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut request));
+        // Waiting for headers counts as a stalled stream: a probe blip on a slow link
+        // must not cancel a request the server is still answering, since it cannot be
+        // replayed elsewhere anyway.
+        let sent = std::time::Instant::now();
         let response = tokio::select! {
             biased;
-            _ = proxy.health.lost(&mut lease) => {
+            _ = proxy.health.lost_and_stalled(&mut lease, || sent.elapsed()) => {
                 return failover::overloaded(&method, &path, &format!("{name} went down before response headers"));
             }
             response = connection.sender.send_request(request) => response,

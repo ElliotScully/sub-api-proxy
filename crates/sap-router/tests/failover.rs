@@ -41,6 +41,9 @@ fn pending_body() -> Body {
 #[derive(Default)]
 struct Behavior {
     blackhole: AtomicBool,
+    /// Only health probes hang; requests are still answered.
+    probes_hang: AtomicBool,
+    release: tokio::sync::Notify,
     not_serving: AtomicBool,
     requests: AtomicUsize,
     captured: Mutex<Vec<(http::HeaderMap, String, Bytes)>>,
@@ -88,6 +91,9 @@ async fn respond(state: Arc<Behavior>, mut request: Request<Incoming>) -> Result
     }
     let path = request.uri().path().to_owned();
     if path == "/sap/health" {
+        if state.probes_hang.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         let state = if state.not_serving.load(Ordering::SeqCst) {
             "degraded"
         } else {
@@ -137,6 +143,9 @@ async fn respond(state: Arc<Behavior>, mut request: Request<Incoming>) -> Result
     }
     let body = request.into_body().collect().await.unwrap().to_bytes();
     state.captured.lock().unwrap().push((headers, uri, body.clone()));
+    if path == "/released" {
+        state.release.notified().await;
+    }
     if path == "/pending" {
         std::future::pending::<()>().await;
     }
@@ -380,6 +389,42 @@ async fn blackhole_cancels_pending_response_and_open_stream() {
         );
         assert!(start.elapsed() < Duration::from_secs(5));
         assert_eq!(backup.behavior.requests.load(Ordering::SeqCst), 1);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn pending_response_outlives_a_probe_blip_shorter_than_the_stall() {
+    timeout(Duration::from_secs(6), async {
+        let primary = Fake::start().await;
+        let backup = Fake::start().await;
+        let local = Arc::new(Local::start(&[&primary, &backup], false).await);
+        let pending = tokio::spawn({
+            let local = local.clone();
+            async move { local.request("/released", full("slow answer")).await }
+        });
+        while primary.behavior.requests.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Probes stop answering long enough to mark the primary down, but the request
+        // already sent is answered before the stall time runs out.
+        primary.behavior.probes_hang.store(true, Ordering::SeqCst);
+        timeout(Duration::from_secs(3), async {
+            while !local.status().await["servers"][0]["state"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("down"))
+            {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        primary.behavior.release.notify_one();
+        let response = pending.await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), "slow answer");
+        assert_eq!(backup.behavior.requests.load(Ordering::SeqCst), 0);
     })
     .await
     .unwrap();

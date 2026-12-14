@@ -68,14 +68,17 @@ no longer refuses every request for the stability period.
 Each request establishes its server connection before consuming its body.
 Connection refusal or timeout tries the next server without replaying bytes.
 Once transmission starts, an error before response headers, or the server going
-down while another server is stable, produces HTTP 503 with this body:
+down while another server is stable and no headers arriving for `stream_stall_ms`
+since the request was sent, produces HTTP 503 with this body:
 
 ```json
 {"type":"error","error":{"type":"overloaded_error","message":"Server unavailable; retry through the local router"}}
 ```
 
 A Down transition aborts an open HTTP stream or closes a WebSocket transport
-only when another server is stable to take the retry. Without one, the transfer
+only when another server is stable to take the retry and the transfer has been
+silent for `stream_stall_ms` (30 seconds by default), so a missed probe on a slow
+link does not cancel a request the server is still answering. Without one, the transfer
 stays on its server and ends only if that connection itself fails.
 The router never replays a transmitted request. Healthy inference connections
 have no silence timeout. WebSockets use bounded bidirectional copy buffers and
