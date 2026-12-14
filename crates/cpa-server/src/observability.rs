@@ -163,6 +163,7 @@ async fn access_log(State(state): State<Access>, mut request: Request, next: Nex
     };
     let context_id = if id == "--------" { String::new() } else { id.clone() };
     let health = path == "/healthz" && matches!(method.as_str(), "GET" | "HEAD");
+    let poll = is_machine_poll(&path);
     let path = if query.is_empty() {
         path
     } else {
@@ -176,6 +177,7 @@ async fn access_log(State(state): State<Access>, mut request: Request, next: Nex
         path,
         id,
         health,
+        poll,
     }));
     let clock = inference.then(|| {
         Arc::new(Clock {
@@ -218,6 +220,14 @@ struct AccessLine {
     path: String,
     id: String,
     health: bool,
+    /// Routers, peers and the usage collector poll these several times a second.
+    poll: bool,
+}
+
+/// Endpoints that machines poll continuously. Their successes are logged at debug so
+/// the access log stays about client traffic; failures keep their usual level.
+fn is_machine_poll(path: &str) -> bool {
+    path == "/sap/health" || path.starts_with("/sap/sync/") || path == "/v8/management/observability/usage/queue"
 }
 
 impl AccessLine {
@@ -235,6 +245,7 @@ impl AccessLine {
         match self.status {
             500.. => tracing::error!(request_id = self.id, "{line}"),
             400.. => tracing::warn!(request_id = self.id, "{line}"),
+            _ if self.poll => tracing::debug!(request_id = self.id, "{line}"),
             _ => tracing::info!(request_id = self.id, "{line}"),
         }
     }
