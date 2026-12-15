@@ -20,19 +20,33 @@ How it works:
 - Message threads and the shared cache scope are reserved for direct connections. Without message threads, every Claude request carries the full history. Moving a thread between accounts or servers therefore needs no forced resend for Claude; only the prompt cache is lost, as the routing rules already allow.
 - Compaction is labelled by `x-claude-code-compaction` again, so routing can re-score after compaction without hooks.
 
-## Codex CLI
+## Codex CLI and the Codex app
 
-A custom provider keeps every native signal the proxy uses: WebSocket transport with prewarm, `thread-id`, `session-id`, `x-codex-turn-metadata` and the window ID. `chatgpt_base_url` needs ChatGPT's real bootstrap endpoints and was not usable against a local mock.
+Changed December 14, 2026, after a live check with Codex CLI 0.177.4.
+
+Codex keeps its built-in `openai` provider and ChatGPT login and changes only its inference endpoint, the way Claude Code does with `ANTHROPIC_BASE_URL`:
 
 ```toml
-model_provider = "sub-api-proxy"
-
-[model_providers.sub-api-proxy]
-name = "Sub-Api-Proxy"
-base_url = "http://127.0.0.1:8317/v1"
-wire_api = "responses"
-supports_websockets = true
-env_key = "SAP_CLIENT_KEY"
+openai_base_url = "http://127.0.0.1:8317/backend-api/codex"
 ```
+
+`sap setup codex` writes this and removes the `sub-api-proxy` custom provider an earlier setup added. The setting is in `~/.codex/config.toml`, so every Codex process that uses that home reads it, including the Codex app's app-server. The live check used `codex exec`. Codex does not accept a `[model_providers.openai]` table; it rejects built-in provider IDs there.
+
+What goes where:
+
+| Request | Destination |
+| --- | --- |
+| `GET {base}/models?client_version=...` (model catalog) | router, served from the proxy's Codex catalog |
+| `{base}/responses` over WebSocket, with HTTP SSE as Codex's fallback | router |
+| `{base}/responses/compact` (remote compaction) | router |
+| Plugins, apps and connectors (`/backend-api/ps/...`), `wham` usage and settings, analytics, cloud tasks | `chatgpt.com`, under the client's own login |
+
+The router replaces the client's ChatGPT token with the client key on `/backend-api/` paths, so that token never leaves the machine. The `chatgpt-account-id` header still reaches the server, where the Codex executor replaces it with the selected account's. Requests keep every signal the proxy routes on: prewarm, `thread-id`, `session-id`, `x-codex-turn-metadata`, `x-codex-window-id` and `remote_compaction_v2`.
+
+Because ChatGPT features still use the client's own login, `/status` and the usage panel show that login's limits, not the pool's. Rate limits carried in the response stream (`codex.rate_limits`) are the serving account's.
+
+### Earlier: a custom provider
+
+October 22, 2026: a custom Responses provider (`model_provider = "sub-api-proxy"`, `base_url = ".../v1"`, `env_key = "SAP_CLIENT_KEY"`) kept the routing signals but made Codex treat the endpoint as a third-party provider, which turns off ChatGPT-only features. `chatgpt_base_url` was also tried; it moves every ChatGPT backend call, and the local mock could not answer workspace routing discovery.
 
 After a normal WebSocket close, Codex reconnected through the router in 299 ms and resent its full history without `previous_response_id`. This is the path the proxy uses to move a Codex thread.

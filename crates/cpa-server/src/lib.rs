@@ -118,6 +118,9 @@ fn api(rt: Arc<Runtime>) -> Router {
         .route("/v1/messages/count_tokens", post(claude::count_tokens))
         .route("/v1/responses", post(openai::responses))
         .route("/v1/responses/compact", post(openai::compact))
+        // sub-api-proxy: Codex signed in with ChatGPT and pointed here by `openai_base_url`
+        // fetches its catalog at `{base}/models?client_version=...`.
+        .route("/backend-api/codex/models", get(models::unified))
         .route("/backend-api/codex/responses", post(openai::responses))
         .route("/backend-api/codex/responses/compact", post(openai::compact))
         .route("/v1beta/models", get(models::gemini_list))

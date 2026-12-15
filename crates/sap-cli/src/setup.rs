@@ -40,26 +40,40 @@ fn configure_claude(doc: &mut Value, router: &str) {
     }
 }
 
-/// The Codex provider configuration. The end-to-end harness showed that a custom
-/// Responses provider with WebSockets keeps prewarm, `thread-id`, `session-id`, turn
-/// metadata and the window ID (`docs/sub-api-proxy/validation.md`).
+/// The custom provider an earlier `sap setup codex` wrote; setup now removes it.
+const LEGACY_CODEX_PROVIDER: &str = "sub-api-proxy";
+
+/// Where Codex's built-in `openai` provider sends inference in ChatGPT mode.
+fn codex_base_url(router: &str) -> String {
+    format!("{}/backend-api/codex", router.trim_end_matches('/'))
+}
+
+/// Codex keeps its built-in `openai` provider and ChatGPT login and only changes the
+/// inference endpoint, as Claude Code does with `ANTHROPIC_BASE_URL`. Responses (HTTP
+/// and WebSocket), compaction and the model catalog go to the router, which swaps in
+/// the client key; plugins, apps, usage and cloud tasks still reach ChatGPT under the
+/// client's own login. A custom provider would turn those ChatGPT-only features off.
 pub fn configure_codex(document: &mut DocumentMut, router: &str) -> Result<()> {
-    if let Some(providers) = document.get("model_providers") {
-        ensure!(providers.is_table_like(), "model_providers must be a TOML table");
-        if let Some(provider) = providers.get("sub-api-proxy") {
-            ensure!(provider.is_table_like(), "sub-api-proxy provider must be a TOML table");
+    match document.get("model_provider").map(|v| v.as_str()) {
+        None | Some(Some("openai")) => {}
+        Some(Some(LEGACY_CODEX_PROVIDER)) => {
+            document.remove("model_provider");
+        }
+        Some(other) => anyhow::bail!(
+            "model_provider is {}; only Codex's built-in openai provider can be routed through the proxy",
+            other.map_or_else(|| "not a string".to_owned(), |name| format!("\"{name}\""))
+        ),
+    }
+    if let Some(providers) = document.get_mut("model_providers") {
+        let providers = providers
+            .as_table_like_mut()
+            .context("model_providers must be a TOML table")?;
+        providers.remove(LEGACY_CODEX_PROVIDER);
+        if providers.is_empty() {
+            document.remove("model_providers");
         }
     }
-    set_string(&mut document["model_provider"], "sub-api-proxy");
-    let provider = &mut document["model_providers"]["sub-api-proxy"];
-    set_string(&mut provider["name"], "Sub-Api-Proxy");
-    set_string(
-        &mut provider["base_url"],
-        format!("{}/v1", router.trim_end_matches('/')),
-    );
-    set_string(&mut provider["wire_api"], "responses");
-    set_string(&mut provider["env_key"], "SAP_CLIENT_KEY");
-    provider["supports_websockets"] = value(true);
+    set_string(&mut document["openai_base_url"], codex_base_url(router));
     Ok(())
 }
 
@@ -189,23 +203,12 @@ pub fn points_at_router(path: &Path, client: CodingClient, router: &str) -> Resu
                 .parse()
                 .map_err(|_| anyhow::anyhow!("invalid Codex TOML settings"))?;
             ensure!(
-                doc.get("model_provider").and_then(|v| v.as_str()) == Some("sub-api-proxy"),
-                "Codex provider differs"
-            );
-            let provider = doc
-                .get("model_providers")
-                .and_then(|v| v.get("sub-api-proxy"))
-                .context("Codex provider missing")?;
-            ensure!(
-                provider.get("base_url").and_then(|v| v.as_str())
-                    == Some(format!("{}/v1", router.trim_end_matches('/')).as_str()),
-                "Codex base URL differs"
+                doc.get("model_provider").is_none_or(|v| v.as_str() == Some("openai")),
+                "Codex uses a custom model_provider; openai_base_url applies only to the built-in openai provider"
             );
             ensure!(
-                provider.get("wire_api").and_then(|v| v.as_str()) == Some("responses")
-                    && provider.get("supports_websockets").and_then(|v| v.as_bool()) == Some(true)
-                    && provider.get("env_key").and_then(|v| v.as_str()) == Some("SAP_CLIENT_KEY"),
-                "Codex provider settings differ"
+                doc.get("openai_base_url").and_then(|v| v.as_str()) == Some(codex_base_url(router).as_str()),
+                "Codex openai_base_url differs"
             );
         }
     }

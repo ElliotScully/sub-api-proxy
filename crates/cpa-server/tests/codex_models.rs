@@ -255,3 +255,14 @@ async fn model_detail_reads_the_intercepted_catalog() {
         );
     }
 }
+
+/// Codex signed in with ChatGPT and pointed at the proxy by `openai_base_url` asks for
+/// its catalog under the ChatGPT backend path, and gets the same one as `/v1/models`.
+#[tokio::test]
+async fn chatgpt_backend_path_serves_the_codex_catalog() {
+    let (status, _, backend) = get("/backend-api/codex/models?client_version=0.177.4", CONFIG).await;
+    assert_eq!(status, 200);
+    let (_, _, v1) = get("/v1/models?client_version=0.177.4", CONFIG).await;
+    assert!(backend["models"].is_array());
+    assert_eq!(backend, v1);
+}

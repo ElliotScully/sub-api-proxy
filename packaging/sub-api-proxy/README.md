@@ -113,9 +113,9 @@ The installer never runs sudo or changes that policy itself.
    drains the local usage queue to `~/.local/state/sub-api-proxy/usage.jsonl`,
    mode 0600, keeping only the allowlisted telemetry fields. Use one queue
    collector per server. This file grows until archived or rotated manually.
-4. Put the management key in the mode-0600 file described above. Set
-   `SAP_CLIENT_KEY` in the environment from which you launch your coding client.
-   This is a client key accepted by both servers, not the management key.
+4. Put the management key in the mode-0600 file described above. Point the
+   router's `client_key_file` at a client key accepted by both servers, not the
+   management key. Neither coding client needs the key itself.
 
    ```sh
    sap setup claude --dry-run
@@ -137,9 +137,10 @@ Claude setup sets `env.ANTHROPIC_BASE_URL` to the router and
 `ANTHROPIC_API_KEY`. Claude Code keeps its own subscription login, which keeps the
 subscription betas (including the 1-hour prompt cache). The router replaces that
 login with the client key from `client_key_file` on inference paths, so the token
-never leaves the machine. Codex setup selects `sub-api-proxy` and adds the provider
-with `/v1`, `wire_api = "responses"`, `supports_websockets = true` and
-`env_key = "SAP_CLIENT_KEY"`; export `SAP_CLIENT_KEY` with the same client key.
+never leaves the machine. Codex setup does the same for Codex: it sets
+`openai_base_url` to the router's `/backend-api/codex`, so Codex keeps its built-in
+`openai` provider and ChatGPT login. It removes the `sub-api-proxy` provider an
+earlier setup added, and refuses a config that selects another custom provider.
 See `docs/sub-api-proxy/client-config.md` for why.
 Existing TOML comments and unrelated values remain. Backups sit next to the
 settings file and have mode 0600. Setup makes a timestamped backup before every

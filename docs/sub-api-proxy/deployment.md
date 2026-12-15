@@ -55,9 +55,9 @@ timeout, a 10000 ms connect timeout, and three failures before down. The user
 service is enabled at startup and lingering is enabled.
 
 Claude Code uses the local router as `ANTHROPIC_BASE_URL`, enables gateway hint
-headers, and retains its native login. Codex uses a custom Responses provider
-with WebSockets at `http://127.0.0.1:8317/v1`. Its local provider has no `env_key`
-and sets `requires_openai_auth = false`; the router supplies authentication.
+headers, and retains its native login. Codex keeps its built-in `openai` provider
+and ChatGPT login, with `openai_base_url = "http://127.0.0.1:8317/backend-api/codex"`;
+the router supplies authentication.
 
 ## Logging in on power-server
 

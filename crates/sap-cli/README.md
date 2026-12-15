@@ -12,9 +12,10 @@ nodes, events, conflicts and resolution, provider login, and manual assignment.
 Login prints the browser URL. Thread keys and IDs are percent-encoded as complete
 URL path segments.
 
-Setup accepts `--client-key` or `SAP_CLIENT_KEY` for Claude. Codex uses the
-`SAP_CLIENT_KEY` environment variable at client launch time. Management keys are
-never copied into client settings automatically. Setup backs up before writing,
+Setup points Claude Code (`ANTHROPIC_BASE_URL`) and Codex (`openai_base_url`) at
+the router and leaves each client's own login in place; the router's
+`client_key_file` replaces it on inference paths. Doctor fails when that file is
+unset. Keys are never copied into client settings. Setup backs up before writing,
 uses atomic replacement, and supports undo to the latest backup. `--dry-run`
 writes nothing and prints no keys. `--home` and setup's `--path` support explicit
 isolated paths. See `packaging/sub-api-proxy/README.md` for deployment steps.
@@ -31,7 +32,7 @@ pub fn setup::settings_path(home: &Path, client: CodingClient) -> PathBuf;
 pub fn setup::configure_codex(document: &mut toml_edit::DocumentMut, router: &str)
     -> anyhow::Result<()>;
 pub fn setup::setup(path: &Path, client: CodingClient, router: &str,
-                    token: Option<&str>, dry_run: bool)
+                    dry_run: bool)
     -> anyhow::Result<Option<PathBuf>>;
 pub fn setup::undo(path: &Path, dry_run: bool) -> anyhow::Result<PathBuf>;
 pub fn setup::points_at_router(path: &Path, client: CodingClient, router: &str)
@@ -70,8 +71,8 @@ refusal, flow fixture rendering, terminal control stripping, and an authenticate
 CLI command against a localhost fake server. Installer checks use temporary homes
 and fake launchd/systemd commands, including paths with spaces and XML characters.
 
-No sap-core contract changes are requested. Codex custom-provider configuration
-remains provisional until phase-0 validation, isolated in `configure_codex`.
+No sap-core contract changes are requested. Codex configuration is isolated in
+`configure_codex`.
 HTTPS, automatic browser opening, and provider login completion polling are not
 implemented. Doctor validates local config and health, not real provider access
 or client protocol parity. Actual service loading and Linux/macOS deployment

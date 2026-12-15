@@ -156,8 +156,8 @@ async fn run(cli: Cli) -> Result<()> {
                 ],
                 cli.json,
             )?;
-            if matches!(client, CodingClient::Codex) && !cli.json && !undo {
-                println!("Set SAP_CLIENT_KEY in the environment used to launch Codex.");
+            if !cli.json && !undo {
+                println!("The router's client_key_file must be set; it replaces the client's own login token.");
             }
             return Ok(());
         }
@@ -332,6 +332,18 @@ async fn doctor(router: &str, key: Option<String>, home: &std::path::Path, confi
         "router config",
         parsed.as_ref().map(|_| ()).map_err(|e| anyhow::anyhow!("{e}")),
     ));
+    if let Ok(config) = &parsed {
+        // Both clients keep their own login; without the key the router forwards it.
+        checks.push(check(
+            "router client key",
+            match config.client_auth {
+                Some(_) => Ok(()),
+                None => Err(anyhow::anyhow!(
+                    "client_key_file is unset, so clients' own login tokens reach the server"
+                )),
+            },
+        ));
+    }
     let local = Client::new(router, None)?;
     let status = local
         .get::<serde_json::Value>("/sap/router/status")

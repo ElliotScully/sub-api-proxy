@@ -184,21 +184,49 @@ async fn status_command_uses_local_http_and_management_auth() {
 }
 
 #[test]
-fn codex_updates_existing_provider_without_losing_comments() {
+fn codex_replaces_the_legacy_provider_without_losing_comments() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("config.toml");
-    let original = r#"model_provider = "old" # selected provider
+    let original = r#"model = "gpt-test" # chosen model
+model_provider = "sub-api-proxy" # selected provider
+openai_base_url = "http://127.0.0.1:9/backend-api/codex" # endpoint
+
 [model_providers.sub-api-proxy]
-base_url = "http://127.0.0.1:9/v1" # endpoint
-custom = true
+name = "Sub-Api-Proxy"
+base_url = "http://127.0.0.1:9/v1"
+env_key = "SAP_CLIENT_KEY"
+
+[model_providers.other]
+name = "Other" # keep
 "#;
     fs::write(&path, original).unwrap();
     setup::setup(&path, CodingClient::Codex, "http://127.0.0.1:8317", false).unwrap();
     let changed = fs::read_to_string(&path).unwrap();
-    for text in ["# selected provider", "# endpoint", "custom = true"] {
-        assert!(changed.contains(text));
+    let doc: toml_edit::DocumentMut = changed.parse().unwrap();
+    // The built-in provider keeps the ChatGPT login; only inference moves to the router.
+    assert!(doc.get("model_provider").is_none(), "{changed}");
+    assert_eq!(
+        doc["openai_base_url"].as_str(),
+        Some("http://127.0.0.1:8317/backend-api/codex")
+    );
+    assert!(doc["model_providers"].get("sub-api-proxy").is_none());
+    for text in ["# chosen model", "# endpoint", "[model_providers.other]", "# keep"] {
+        assert!(changed.contains(text), "{text} in {changed}");
     }
     setup::points_at_router(&path, CodingClient::Codex, "http://127.0.0.1:8317").unwrap();
+    assert!(setup::points_at_router(&path, CodingClient::Codex, "http://127.0.0.1:9000").is_err());
     setup::undo(&path, false).unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), original);
+}
+
+#[test]
+fn codex_setup_refuses_another_custom_provider() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.toml");
+    let original = "model_provider = \"ollama\"\n";
+    fs::write(&path, original).unwrap();
+    let error = setup::setup(&path, CodingClient::Codex, "http://127.0.0.1:8317", false).unwrap_err();
+    assert!(error.to_string().contains("\"ollama\""), "{error}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert!(setup::points_at_router(&path, CodingClient::Codex, "http://127.0.0.1:8317").is_err());
 }
