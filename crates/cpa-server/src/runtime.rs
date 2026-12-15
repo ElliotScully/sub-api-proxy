@@ -359,6 +359,14 @@ impl Runtime {
         // sub-api-proxy: reuse ready-candidate validation and the existing external pick.
         let pick = if let Some(context) = crate::sap_hooks::current() {
             let candidates = self.store.scheduler_candidates(&selection, &policy, &admit, true);
+            // Every account already answered this request: report the last upstream
+            // answer (a refused model, say), not routing's "no eligible account" 429,
+            // which clients retry and report as a usage limit.
+            if !selection.exclude.is_empty()
+                && let Err(error @ AcquireError::Unavailable { retry_after: None, .. }) = candidates
+            {
+                return Err(error);
+            }
             context.select(candidates)?
         } else {
             let request = crate::plugins::scheduler_request(self, &selection, &policy, &admit)?;

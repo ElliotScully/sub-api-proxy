@@ -584,6 +584,8 @@ mod tests {
         pick: Mutex<Option<SapPick>>,
         // sub-api-proxy: inject a routing answer on an in-request retry.
         after_failure: Mutex<Option<SapPick>>,
+        // Answer 429 when no candidate is left, as the SAP node does.
+        reject_empty: std::sync::atomic::AtomicBool,
         outcomes: Mutex<Vec<(String, AttemptResult)>>,
         observations: Mutex<Vec<Observation>>,
         streams: Mutex<Vec<bool>>,
@@ -618,7 +620,19 @@ mod tests {
         }
         fn select(&self, _: &SapRequest, candidates: &[SapCandidate]) -> SapPick {
             *self.candidates.lock().unwrap() = candidates.to_vec();
-            self.pick.lock().unwrap().take().unwrap_or(SapPick::Configured)
+            if let Some(pick) = self.pick.lock().unwrap().take() {
+                return pick;
+            }
+            if candidates.is_empty() && self.reject_empty.load(Ordering::Relaxed) {
+                return SapPick::Reply {
+                    status: 429,
+                    content_type: "application/json",
+                    body: Bytes::from_static(
+                        br#"{"error":{"type":"rate_limit_error","message":"No eligible account can serve this request"}}"#,
+                    ),
+                };
+            }
+            SapPick::Configured
         }
         fn on_outcome(&self, _: &SapRequest, credential: &str, result: &AttemptResult) {
             self.outcomes.lock().unwrap().push((credential.into(), result.clone()));
@@ -911,7 +925,10 @@ mod tests {
         assert!(tried >= 2, "the request failed over to the other account: {tried}");
 
         let hooks = Arc::new(Fake::default());
+        hooks.reject_empty.store(true, Ordering::Relaxed);
         fixture.rt.set_sap_hooks(hooks.clone());
+        // Both accounts refuse again; the client gets that refusal, not routing's 429
+        // for a request that has no account left to try.
         let response = request(&fixture.rt, BODY).await;
         assert_eq!(response.status(), 400);
         let body = to_bytes(response.into_body(), 4096).await.unwrap();
