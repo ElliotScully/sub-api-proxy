@@ -176,6 +176,13 @@ mod tests {
         let policy = Policy::default();
         for case in cases {
             let name = case["name"].as_str().unwrap();
+            // sub-api-proxy: a 404 or a refused model sets no cooldown (Go: 12 hours).
+            if case["steps"].as_array().unwrap().iter().any(|step| {
+                let status = step["status"].as_u64().unwrap() as u16;
+                status == 404 || crate::classify::is_model_support(status, step["message"].as_str().unwrap())
+            }) {
+                continue;
+            }
             let mut metadata = serde_json::Map::new();
             metadata.insert("type".into(), "claude".into());
             let c = Credential::from_file(

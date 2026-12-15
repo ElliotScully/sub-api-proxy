@@ -892,6 +892,45 @@ mod tests {
         assert!(observed.iter().any(|o| matches!(o, Observation::Usage(u) if u.input_tokens == 9 && u.cache_read_tokens == 4 && u.cache_write_tokens == 2 && u.output_tokens == 3)));
     }
 
+    /// A refused model blocks no account: one client's old CLI can cause the refusal, so
+    /// the next request still reaches every account and gets upstream's own answer, never
+    /// routing's "no eligible account" 429, which clients retry as a usage limit.
+    #[tokio::test]
+    async fn sap_hooks_a_model_refusal_leaves_every_account_available() {
+        let refusal = r#"{"error":{"type":"invalid_request_error","code":"model_not_found","message":"The requested model does not exist."}}"#;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let upstream = serve(axum::Router::new().fallback(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async move { (StatusCode::BAD_REQUEST, [("content-type", "application/json")], refusal) }
+        }))
+        .await;
+        let fixture = runtime(&upstream.url, false);
+        assert_eq!(request(&fixture.rt, BODY).await.status(), 400);
+        let tried = calls.load(Ordering::SeqCst);
+        assert!(tried >= 2, "the request failed over to the other account: {tried}");
+
+        let hooks = Arc::new(Fake::default());
+        fixture.rt.set_sap_hooks(hooks.clone());
+        let response = request(&fixture.rt, BODY).await;
+        assert_eq!(response.status(), 400);
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&body).contains("requested model does not exist"),
+            "{body:?}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), tried * 2, "both accounts answered again");
+        assert!(
+            hooks
+                .outcomes
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, r)| r.status == Some(400)),
+            "routing heard the refusal, not a rate limit"
+        );
+    }
+
     // sub-api-proxy: exercise a hook reply after an SSE response has committed.
     #[tokio::test]
     async fn sap_hooks_late_reply_uses_native_stream_errors() {

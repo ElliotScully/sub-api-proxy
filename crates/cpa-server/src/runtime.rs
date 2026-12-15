@@ -3483,7 +3483,8 @@ mod tests {
         assert_eq!(wait(30, &[(429, 60)]), None, "only a cooldown beyond the cap");
         assert!(wait(3600, &[(429, 60)]).is_some(), "rate limit");
         assert_eq!(wait(3600, &[(402, 60)]), None, "payment required");
-        assert_eq!(wait(3600, &[(404, 60)]), None, "not found");
+        // sub-api-proxy: a 404 sets no cooldown, so the account is ready at once.
+        assert_eq!(wait(3600, &[(404, 60)]), Some(Duration::ZERO), "not found");
     }
 
     #[test]

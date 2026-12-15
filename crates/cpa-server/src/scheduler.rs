@@ -1456,8 +1456,12 @@ impl Scheduler {
         let hint = error.retry_after.filter(|d| !d.is_zero());
         let mut quota = false;
         let mut cloudflare = false;
+        // sub-api-proxy: a refused model or a 404 sets no cooldown, where Go blocks the
+        // account for 12 hours. Clients send their own version upstream, so the refusal
+        // may belong to one client's old CLI; it must not block the account for everyone.
+        // The request still fails over, and SAP moves the thread off the account.
         let duration = if crate::classify::is_model_support(status, &text) {
-            (!disabled).then(|| hint.unwrap_or(Duration::from_secs(43200)))
+            None
         } else if crate::classify::is_cloudflare(status, &text) {
             quota = true;
             cloudflare = true;
@@ -1471,7 +1475,7 @@ impl Scheduler {
         } else {
             match status {
                 401..=403 => (!disabled).then_some(Duration::from_secs(1800)),
-                404 => (!disabled).then(|| hint.unwrap_or(Duration::from_secs(43200))),
+                404 => None,
                 429 => {
                     quota = true;
                     if credential_quota && prev.is_none_or(|s| !s.quota) {
@@ -2914,7 +2918,8 @@ mod tests {
         let p = Policy::default();
         let start = Instant::now();
         let mut s = Scheduler::default();
-        let support = ExecError::local(400, FailureScope::Model, "model is not supported");
+        let mut support = ExecError::local(503, FailureScope::Model, "unavailable");
+        support.retry_after = Some(secs(12 * H));
         s.record(&c, "support", &Outcome::Failure(support), &p, start);
         s.record(&c, "sibling", &unhinted(FailureScope::Model), &p, start);
         s.record(&c, "a", &hinted(FailureScope::Credential, secs(6 * 24 * H)), &p, start);
@@ -3283,7 +3288,7 @@ mod tests {
     }
 
     /// A longer cooldown of another cause that a credential-wide quota marked as quota
-    /// (model B's 12 h model-support cooldown during a six-day 429 on model A) keeps its
+    /// (model B's 12 h stated 503 retry during a six-day 429 on model A) keeps its
     /// own deadline through a save and a restore: it is cliproxy-rs's record, not Go's.
     #[test]
     fn a_marked_sibling_restores_its_own_deadline() {
@@ -3291,9 +3296,10 @@ mod tests {
         let p = Policy::default();
         let (now, wall) = (Instant::now(), SystemTime::now());
         let mut s = Scheduler::default();
-        let support = ExecError::local(400, FailureScope::Model, "model is not supported");
+        let mut support = ExecError::local(503, FailureScope::Model, "unavailable");
+        support.retry_after = Some(secs(12 * H));
         s.record(&c, "b", &Outcome::Failure(support), &p, now);
-        assert_eq!(s.wait(&c, "b", now), Some(secs(12 * H)), "Go's model-support cooldown");
+        assert_eq!(s.wait(&c, "b", now), Some(secs(12 * H)), "the stated retry");
         s.record(&c, "a", &hinted(FailureScope::Credential, secs(6 * 24 * H)), &p, now);
         let records = s.records(&c, now, wall);
         let b = records.iter().find(|r| r.model == "b").unwrap();
@@ -3366,7 +3372,7 @@ mod tests {
             e.retry_after = hint;
             Outcome::Failure(e)
         };
-        s.record(&c, "sibling", &fail(404, FailureScope::Model, None), &p, now);
+        s.record(&c, "sibling", &fail(401, FailureScope::Model, None), &p, now);
         s.record(
             &c,
             "m",
@@ -3378,13 +3384,13 @@ mod tests {
         assert_eq!(s.wait(&c, "new", now), Some(Duration::from_secs(10)));
         assert_eq!(
             s.wait(&c, "sibling", now),
-            Some(Duration::from_secs(43200)),
+            Some(Duration::from_secs(1800)),
             "quota must not shorten sibling"
         );
         s.record(&c, "sibling", &Outcome::Success, &p, now + Duration::from_secs(1));
         assert_eq!(
             s.wait(&c, "sibling", now),
-            Some(Duration::from_secs(43200)),
+            Some(Duration::from_secs(1800)),
             "inflight success cannot clear live quota"
         );
         assert_eq!(
@@ -3415,15 +3421,7 @@ mod tests {
             Some(Duration::from_secs(2))
         );
         assert_eq!(s.wait(&c, "other", now), None, "model failure stays local");
-        for (status, seconds) in [
-            (401, 1800),
-            (402, 1800),
-            (403, 1800),
-            (404, 43200),
-            (408, 60),
-            (500, 60),
-            (526, 60),
-        ] {
+        for (status, seconds) in [(401, 1800), (402, 1800), (403, 1800), (408, 60), (500, 60), (526, 60)] {
             let mut s = Scheduler::default();
             s.record(&c, "m", &fail(status, FailureScope::Model, None), &p, now);
             assert_eq!(
@@ -3431,6 +3429,18 @@ mod tests {
                 Some(Duration::from_secs(seconds)),
                 "status {status}"
             );
+        }
+        // sub-api-proxy: a 404 or a refused model blocks nothing (Go: 12 hours).
+        for text in ["failure", r#"{"error":{"code":"model_not_found"}}"#] {
+            for status in [400, 404] {
+                let mut s = Scheduler::default();
+                let error = ExecError::local(status, FailureScope::Credential, text);
+                s.record(&c, "m", &Outcome::Failure(error), &p, now);
+                if status == 404 || text != "failure" {
+                    assert_eq!(s.wait(&c, "m", now), None, "status {status} {text}");
+                    assert_eq!(s.wait(&c, "other", now), None, "status {status} {text}");
+                }
+            }
         }
     }
 
@@ -3448,6 +3458,13 @@ mod tests {
         };
         for case in cases {
             let name = case["name"].as_str().unwrap();
+            // sub-api-proxy: a 404 or a refused model sets no cooldown (Go: 12 hours).
+            if case["steps"].as_array().unwrap().iter().any(|step| {
+                let status = step["status"].as_u64().unwrap() as u16;
+                status == 404 || crate::classify::is_model_support(status, step["message"].as_str().unwrap())
+            }) {
+                continue;
+            }
             let c = cred(&format!("{name}.json"), serde_json::json!({}));
             let mut s = Scheduler::default();
             let now = Instant::now();
@@ -3726,7 +3743,7 @@ mod tests {
         let now = Instant::now();
         // Go: a forced cooldown re-enables the normal policy despite disable_cooling
         // (conductor_cooldown.go MarkResult), so the status decides the duration.
-        for (status, seconds) in [(401, 1800), (404, 43200), (429, 1), (503, 60)] {
+        for (status, seconds) in [(401, 1800), (404, 60), (429, 1), (503, 60)] {
             let c = cred(
                 "a",
                 serde_json::json!({"disable_cooling":true,

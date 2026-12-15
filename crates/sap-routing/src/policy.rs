@@ -165,10 +165,23 @@ impl RoutingPolicy for ThreadAffinityPolicy {
                         decision
                     }
                 }
-                Outcome::Revoked | Outcome::ModelIneligible => {
+                Outcome::Revoked => {
                     self.select(input, &scores, Some(&current.account), |_, _| Reason::MovedIneligible {
                         from: current.account.clone(),
                     })
+                }
+                Outcome::ModelIneligible => {
+                    let decision =
+                        self.select(input, &scores, Some(&current.account), |_, _| Reason::MovedIneligible {
+                            from: current.account.clone(),
+                        });
+                    // The refusal was for one model, and the thread may have switched models
+                    // since. With nowhere to move, keep the account and let upstream answer.
+                    if matches!(decision, Decision::Reject { .. }) {
+                        self.continue_on(input, &current.account, &scores, false)
+                    } else {
+                        decision
+                    }
                 }
             },
         }

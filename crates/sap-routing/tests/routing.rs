@@ -302,6 +302,18 @@ fn revoked_and_model_ineligible_outcomes_move() {
     assert_use(&outcome(Outcome::Success), "a", Reason::Kept);
 }
 
+/// A thread on the only account that was refused one model keeps that account: the
+/// next request may use another model, and a rejection would strand the thread.
+#[test]
+fn model_ineligible_on_the_only_account_keeps_it() {
+    let mut request = outcome(Outcome::ModelIneligible);
+    request.accounts.truncate(1);
+    assert_use(&request, "a", Reason::Kept);
+    let mut revoked = outcome(Outcome::Revoked);
+    revoked.accounts.truncate(1);
+    assert!(matches!(policy().decide(&revoked), Decision::Reject { .. }));
+}
+
 #[test]
 fn compaction_requires_strict_relative_margin() {
     let mut request = input(RoutingEvent::CompactionCompleted {
