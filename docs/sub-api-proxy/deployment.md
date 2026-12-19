@@ -59,6 +59,11 @@ headers, and retains its native login. Codex keeps its built-in `openai` provide
 and ChatGPT login, with `openai_base_url = "http://127.0.0.1:8317/backend-api/codex"`;
 the router supplies authentication.
 
+The router can fall back to Andy's Claude pool once every local account is
+exhausted ([andy-lend.md](andy-lend.md)). It is disabled on every machine; its
+credentials, once issued, belong on Scythe's encrypted `/home/dark/Speechify`
+volume or in the Mac's Keychain.
+
 ## Logging in on power-server
 
 The automatic callback helper is deployed on the Mac and Scythe-Desktop. Both the

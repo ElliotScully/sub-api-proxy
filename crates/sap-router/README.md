@@ -84,6 +84,19 @@ The router never replays a transmitted request. Healthy inference connections
 have no silence timeout. WebSockets use bounded bidirectional copy buffers and
 preserve masking, fragmentation, control frames, and negotiated extensions.
 
+## Backup tier: Andy's Claude pool
+
+Off by default. With `andy_lend.enabled`, `POST /v1/messages` and
+`/v1/messages/count_tokens` are buffered (up to 40 MiB) so the router can ask each
+local server in turn; only after every reachable one answers 429 or
+`anthropic-ratelimit-unified-status: rejected` does the request go to the
+factory's lend edge with the lend token and Cloudflare Access headers in place
+of the client's credentials. Each request tries local first. `GET /sap/router/tier`
+prints the serving tier as one line, and `/sap/router/status` adds a `claude`
+object. Setup, behavior and the credential storage rules are in
+[docs/sub-api-proxy/andy-lend.md](../../docs/sub-api-proxy/andy-lend.md).
+`sap-router lend-check` and `sap-router lend-import-keychain` manage the credentials.
+
 ## Public Rust entry points
 
 ```rust
@@ -108,7 +121,9 @@ cargo clippy -p sap-router --all-targets -- -D warnings
 cargo test -p sap-router
 ```
 
-Eight tests cover configuration, exact binary bodies and raw paths, duplex request
+`tests/lend.rs` runs the backup tier end to end against a local fake of the lend
+edge; `src/lend` has unit tests for tier selection, parking, refusal, the rate
+window and credential parsing. Eight tests cover configuration, exact binary bodies and raw paths, duplex request
 streaming, healthy silence, killed/refused servers, blackholes, ambiguous requests,
 continuous recovery, retained backup streams on failback, a single server that
 keeps serving through probe failures, and WebSocket text/binary/control traffic
