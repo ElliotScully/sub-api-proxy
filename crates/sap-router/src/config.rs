@@ -9,8 +9,24 @@ use serde::Deserialize;
 #[command(version, about = "Local streaming proxy with probe-driven server failover")]
 pub struct Cli {
     /// YAML configuration; defaults to ~/.config/sub-api-proxy/router.yaml.
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub config: Option<PathBuf>,
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(clap::Subcommand)]
+pub enum Command {
+    /// Load the configured Andy lend credentials and report whether they parse,
+    /// without contacting the lend edge or printing any secret.
+    LendCheck,
+    /// macOS: read the block `factoryctl claude-lend issue` printed from stdin and
+    /// store it in the login Keychain under `andy_lend.credentials_keychain`.
+    LendImportKeychain {
+        /// Keychain service name; defaults to the configured one, else the standard name.
+        #[arg(long)]
+        service: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -36,6 +52,59 @@ pub struct Config {
     /// `Authorization: Bearer <key>` loaded from `client_key_file`.
     #[serde(skip)]
     pub client_auth: Option<HeaderValue>,
+    /// The backup tier for Claude: Andy's pool through its lend edge. Off by default.
+    pub andy_lend: AndyLend,
+}
+
+/// Andy software factory's Claude pool, borrowed through its lend edge only after
+/// every local server has answered a Claude request as exhausted.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AndyLend {
+    pub enabled: bool,
+    /// The block `factoryctl claude-lend issue` printed, saved with mode 600. A
+    /// relative path is resolved against the configuration file's directory.
+    pub credentials_file: Option<PathBuf>,
+    /// macOS: the Keychain service holding that block (`sap-router lend-import-keychain`).
+    pub credentials_keychain: Option<String>,
+    /// Lent requests allowed per rolling minute. The edge refuses past 600 a minute.
+    pub max_requests_per_minute: u32,
+    /// Desktop notification when Claude moves to the pool and when it comes back.
+    pub notify: bool,
+}
+
+impl Default for AndyLend {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            credentials_file: None,
+            credentials_keychain: None,
+            max_requests_per_minute: 500,
+            notify: true,
+        }
+    }
+}
+
+impl AndyLend {
+    pub fn validate(&self) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        match (&self.credentials_file, &self.credentials_keychain) {
+            (Some(_), None) => {}
+            (None, Some(service)) => {
+                if !cfg!(target_os = "macos") {
+                    bail!("andy_lend.credentials_keychain is macOS only; use credentials_file");
+                }
+                crate::lend::credentials::check_service(service)?;
+            }
+            _ => bail!("andy_lend needs exactly one of credentials_file and credentials_keychain"),
+        }
+        if !(1..=600).contains(&self.max_requests_per_minute) {
+            bail!("andy_lend.max_requests_per_minute must be between 1 and 600");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -62,6 +131,7 @@ impl Default for Config {
             stream_stall_ms: 30_000,
             client_key_file: None,
             client_auth: None,
+            andy_lend: AndyLend::default(),
         }
     }
 }
@@ -101,6 +171,9 @@ impl Config {
             let file = path.parent().map_or_else(|| file.clone(), |dir| dir.join(file));
             let key = std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
             config.client_auth = Some(bearer(key.trim())?);
+        }
+        if let (Some(file), Some(dir)) = (&config.andy_lend.credentials_file, path.parent()) {
+            config.andy_lend.credentials_file = Some(dir.join(file));
         }
         config.validate()?;
         Ok(config)
@@ -153,6 +226,6 @@ impl Config {
                 bail!("server names must be nonempty and unique");
             }
         }
-        Ok(())
+        self.andy_lend.validate()
     }
 }

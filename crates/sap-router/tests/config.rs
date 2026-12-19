@@ -55,3 +55,44 @@ fn oauth_dashboard_origins_are_valid_and_unambiguous() {
     ambiguous.servers[1].oauth_origins = vec!["https://proxy.example.test".into()];
     assert!(ambiguous.validate().is_err());
 }
+
+#[test]
+fn andy_lend_is_off_by_default_and_validated_when_on() {
+    let base = "servers:\n  - name: primary\n    base_url: http://127.0.0.1:8318\n";
+    let config: Config = serde_yaml_ng::from_str(base).unwrap();
+    assert!(!config.andy_lend.enabled);
+    assert_eq!(config.andy_lend.max_requests_per_minute, 500);
+    // Off needs no credentials source.
+    config.validate().unwrap();
+
+    let on = |extra: &str| serde_yaml_ng::from_str::<Config>(&format!("{base}andy_lend:\n  enabled: true\n{extra}"));
+    on("  credentials_file: /secure/andy-lend/credentials\n")
+        .unwrap()
+        .validate()
+        .unwrap();
+    // Exactly one source, and a budget the edge's 600 a minute allows.
+    assert!(on("").unwrap().validate().is_err());
+    assert!(
+        on("  credentials_file: /a\n  credentials_keychain: io.sub-api-proxy.andy-lend\n")
+            .unwrap()
+            .validate()
+            .is_err()
+    );
+    for limit in [0, 601] {
+        assert!(
+            on(&format!("  credentials_file: /a\n  max_requests_per_minute: {limit}\n"))
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+    }
+    let keychain = on("  credentials_keychain: io.sub-api-proxy.andy-lend\n").unwrap();
+    assert_eq!(keychain.validate().is_ok(), cfg!(target_os = "macos"));
+    assert!(
+        on("  credentials_keychain: \"bad name\"\n")
+            .unwrap()
+            .validate()
+            .is_err()
+    );
+    assert!(on("  token: andy_lend_x\n").is_err(), "unknown keys are refused");
+}

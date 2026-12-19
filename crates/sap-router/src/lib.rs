@@ -1,6 +1,7 @@
 pub mod config;
 mod failover;
 mod health;
+pub mod lend;
 mod oauth;
 mod oauth_helper;
 mod proxy;
@@ -24,6 +25,7 @@ pub async fn serve(
     let config = Arc::new(config);
     let health = Health::new(config.clone());
     let oauth = Arc::new(oauth::Relay::default());
+    let lend = lend::Lender::new(&config);
     struct StopHealth(Arc<Health>);
     impl Drop for StopHealth {
         fn drop(&mut self) {
@@ -33,6 +35,7 @@ pub async fn serve(
     let _stop_health = StopHealth(health.clone());
     let mut probes = JoinSet::new();
     probes.spawn(health.clone().run());
+    probes.spawn(lend.clone().startup());
     let mut connections = JoinSet::new();
     tokio::pin!(shutdown);
     let result = loop {
@@ -40,7 +43,7 @@ pub async fn serve(
             _ = &mut shutdown => break Ok(()),
             accepted = listener.accept() => {
                 let (stream, peer) = match accepted { Ok(pair) => pair, Err(error) => break Err(error) };
-                let proxy = proxy::Proxy { config: config.clone(), health: health.clone(), oauth: oauth.clone() };
+                let proxy = proxy::Proxy { config: config.clone(), health: health.clone(), oauth: oauth.clone(), lend: lend.clone() };
                 connections.spawn(async move {
                     let service = hyper::service::service_fn(move |mut request: http::Request<hyper::body::Incoming>| {
                         request.extensions_mut().insert(peer);
