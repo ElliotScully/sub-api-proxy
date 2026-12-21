@@ -1,7 +1,8 @@
 //! Pinned static model catalog: `internal/registry/models/models.json` from CLIProxyAPI
 //! v8.0.27, embedded verbatim. It is 6fecc6e's catalog plus the Antigravity Claude 5.5
 //! models (`claude-opus-5-5-high`, `claude-sonnet-5-5-high`), plus `claude-fable-5-2`,
-//! which Go v8.0.35 predates (docs/DIFFERENCES-FROM-GO.md).
+//! `claude-opus-5-6` and `claude-sonnet-5-6`, which Go v8.0.35 predates
+//! (docs/DIFFERENCES-FROM-GO.md).
 //!
 //! This is the static layer only. Go overlays a dynamic registry (per-credential
 //! registrations, config model definitions, remote catalog refresh) and consults it before
@@ -144,12 +145,34 @@ impl Catalog {
 /// The static catalog in effect (Go `getModels()`): the embedded models.json until a
 /// remote refresh ([`refresh_catalog`]) replaces it.
 pub fn pinned() -> &'static Catalog {
-    static EMBEDDED: LazyLock<Catalog> =
-        LazyLock::new(|| Catalog::parse(MODELS_JSON).expect("embedded models.json is valid"));
     CURRENT
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .unwrap_or(&EMBEDDED)
+        .unwrap_or_else(|| embedded())
+}
+
+fn embedded() -> &'static Catalog {
+    static EMBEDDED: LazyLock<Catalog> =
+        LazyLock::new(|| Catalog::parse(MODELS_JSON).expect("embedded models.json is valid"));
+    &EMBEDDED
+}
+
+/// Appends embedded models the remote section lacks, so a model added here ahead of
+/// upstream (`claude-opus-5-6`) survives a refresh. Remote definitions win on shared IDs.
+/// Go replaces the catalog outright (docs/DIFFERENCES-FROM-GO.md).
+fn keep_embedded_extras(root: &mut Map<String, Value>) {
+    for (section, models) in &embedded().channels {
+        let entry = root.entry(section.clone()).or_insert_with(|| Value::Array(Vec::new()));
+        if entry.is_null() {
+            *entry = Value::Array(Vec::new());
+        }
+        let Some(remote) = entry.as_array_mut() else { continue };
+        let ids: std::collections::HashSet<String> = remote
+            .iter()
+            .filter_map(|m| m.get("id").and_then(Value::as_str).map(|id| id.trim().to_owned()))
+            .collect();
+        remote.extend(models.iter().filter(|m| !ids.contains(m.id.trim())).map(|m| Value::Object(m.raw.clone())));
+    }
 }
 
 /// The refreshed catalog, once one replaced the embedded copy.
@@ -255,6 +278,7 @@ pub fn refresh_catalog(json: &str) -> Result<Vec<String>, String> {
             .collect();
         root.insert("meta".into(), Value::Array(meta));
     }
+    keep_embedded_extras(&mut root);
     let new = Catalog::from_root(root).map_err(|e| e.to_string())?;
     let changed = changed_providers(old, &new);
     let same =
@@ -356,6 +380,20 @@ mod tests {
         Catalog::parse(json).unwrap()
     }
 
+    /// A remote catalog without the 5.6 models keeps them, and remote definitions win.
+    #[test]
+    fn refresh_keeps_embedded_extras() {
+        let mut root: Map<String, Value> =
+            serde_json::from_str(r#"{"claude":[{"id":"claude-opus-5-5","display_name":"remote"}]}"#).unwrap();
+        keep_embedded_extras(&mut root);
+        let new = Catalog::from_root(root).unwrap();
+        let ids: Vec<&str> = new.channel("claude").iter().map(|m| m.id.as_str()).collect();
+        assert!(ids.contains(&"claude-opus-5-6") && ids.contains(&"claude-sonnet-5-6"));
+        assert_eq!(ids.iter().filter(|id| **id == "claude-opus-5-5").count(), 1);
+        assert_eq!(new.channel("claude")[0].raw["display_name"], "remote");
+        assert!(!new.channel("antigravity").is_empty());
+    }
+
     /// Go TestDetectChangedProviders_CodexConfigurationUpdate: an internal-field-only
     /// change in a Codex tier reports `codex`.
     #[test]
@@ -405,8 +443,9 @@ mod tests {
         assert_eq!(
             sizes,
             [
-                // Go's 18 plus claude-fable-5-2 (docs/DIFFERENCES-FROM-GO.md).
-                ("claude", 19),
+                // Go's 18 plus claude-fable-5-2, claude-opus-5-6 and claude-sonnet-5-6
+                // (docs/DIFFERENCES-FROM-GO.md).
+                ("claude", 21),
                 ("gemini", 14),
                 ("vertex", 21),
                 ("gemini-cli", 7),
