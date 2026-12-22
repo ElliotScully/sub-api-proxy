@@ -6,7 +6,7 @@ use cpa_server::sap_hooks::{SapCandidate, SapPick, SapRequest};
 use sap_core::{
     Utc,
     ids::Provider,
-    routing::{Decision, RoutingEvent, RoutingPolicy},
+    routing::{Decision, Outcome, RoutingEvent, RoutingPolicy},
     thread::{Assignment, Continuation},
 };
 use std::collections::BTreeSet;
@@ -36,7 +36,7 @@ impl Node {
             {
                 RoutingEvent::AfterOutcome {
                     current,
-                    outcome: sap_core::routing::Outcome::Exhausted {
+                    outcome: Outcome::Exhausted {
                         window: local
                             .exhausted_window
                             .clone()
@@ -45,7 +45,11 @@ impl Node {
                     },
                     first_failure_at: Utc::now(),
                 }
-            } else if let Some((outcome, first_failure_at)) = state.failures.get(key) {
+            } else if let Some((outcome, first_failure_at)) = state.failures.get(key).filter(|(outcome, _)| {
+                // A new sign-in or another thread's success clears the account's revoked
+                // mark; the thread's own record of that 401 is then out of date.
+                *outcome != Outcome::Revoked || state.accounts.get(&current.account).is_some_and(|a| a.revoked)
+            }) {
                 RoutingEvent::AfterOutcome {
                     current,
                     outcome: outcome.clone(),
@@ -142,7 +146,9 @@ impl Node {
         }
         Ok(candidates
             .iter()
-            .find(|c| mapping.get(&c.credential) == Some(&account))
+            .filter(|c| mapping.get(&c.credential) == Some(&account))
+            // `false` sorts first: a login that was not refused, else the first one.
+            .min_by_key(|c| state.refused.contains(&c.credential))
             .map(|c| SapPick::Credential(c.credential.clone()))
             .unwrap_or_else(|| reply(key.provider, 429, "Account login unavailable", None)))
     }

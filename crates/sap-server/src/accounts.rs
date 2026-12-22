@@ -35,6 +35,7 @@ impl Node {
         };
         let mut mapping = BTreeMap::new();
         let mut logins = BTreeMap::new();
+        let mut newest: BTreeMap<AccountId, NodeCredential> = BTreeMap::new();
         let existing = self.store.accounts()?;
         let prior_credentials = self.store.credentials()?;
         for c in rt.store().snapshot().iter() {
@@ -53,6 +54,9 @@ impl Node {
                     .iter()
                     .find(|credential| credential.account == id)
                     .is_some_and(|credential| last_refresh > credential.last_refresh);
+                if changed {
+                    state.refused.remove(&c.id);
+                }
                 if (changed || refreshed)
                     && !c.disabled
                     && let Some(local) = state.accounts.get_mut(&id)
@@ -103,6 +107,17 @@ impl Node {
                 last_refresh,
                 last_error: c.disabled.then(|| "credential disabled".into()),
             };
+            // One row per account: keep its newest enabled login, so two files for one
+            // account do not replace each other and look like a refresh on every call.
+            let rank = |c: &NodeCredential| (c.last_error.is_none(), c.last_refresh);
+            if newest
+                .get(&credential.account)
+                .is_none_or(|old| rank(&credential) > rank(old))
+            {
+                newest.insert(credential.account.clone(), credential);
+            }
+        }
+        for credential in newest.into_values() {
             if !prior_credentials.contains(&credential) {
                 self.store.put_credential(credential)?;
             }

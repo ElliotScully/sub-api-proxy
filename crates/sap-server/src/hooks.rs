@@ -176,6 +176,14 @@ impl SapHooks for Node {
                 attempt.requests = 1;
             }
         }
+        if outcome == Outcome::Revoked {
+            state.refused.insert(credential.to_owned());
+        } else if outcome == Outcome::Success {
+            state.refused.remove(credential);
+        }
+        let other_login = mapping
+            .iter()
+            .any(|(id, owner)| owner == account && !state.refused.contains(id));
         if outcome == Outcome::Success {
             if request.data.downcast_ref::<RequestState>().is_some_and(|r| {
                 r.successes
@@ -213,6 +221,12 @@ impl SapHooks for Node {
         } else {
             if self.record_failure(account).is_err() {
                 tracing::warn!("SAP failure count persistence failed");
+            }
+            if outcome == Outcome::Revoked && other_login {
+                // Failover tries the account's other login next, so the thread stays.
+                tracing::warn!(credential, "login refused; trying the account's other login");
+                self.changed();
+                return;
             }
             let local = state.accounts.entry(account.clone()).or_default();
             if outcome == Outcome::Revoked {

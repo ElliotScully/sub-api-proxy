@@ -840,6 +840,66 @@ async fn a_success_after_a_401_clears_login_needed() {
     assert!(!login_needed());
 }
 
+fn unauthorized() -> AttemptResult {
+    AttemptResult {
+        status: Some(401),
+        error: Some(cpa_server::sap_hooks::AttemptError::Unauthorized),
+    }
+}
+
+/// A plan change saves a second login file for the same account. The old file's 401
+/// must fall over to the new one instead of rejecting the thread with a 429.
+#[tokio::test]
+async fn a_refused_login_falls_over_to_the_accounts_other_login() {
+    let f = Fixture::new(Provider::Codex);
+    for c in f.rt.store().snapshot().iter() {
+        let mut same = (**c).clone();
+        same.metadata.insert("account_id".into(), serde_json::json!("shared"));
+        f.rt.store().upsert(same);
+    }
+    let login_needed = || {
+        f.node
+            .accounts()
+            .iter()
+            .any(|a| a.id.0 == "codex:shared" && a.state == sap_core::api::AccountState::LoginNeeded)
+    };
+    let request = f.request("two-logins", false, false, false);
+    let stale = f.pick(&request);
+    f.node.on_outcome(&request, &stale, &unauthorized());
+    let working = f.pick(&request);
+    assert_ne!(working, stale);
+    assert!(!login_needed());
+    // New threads skip the refused login too.
+    assert_eq!(f.pick(&f.request("next", false, false, false)), working);
+    // With both refused, the account does need a new sign-in.
+    f.node.on_outcome(&request, &working, &unauthorized());
+    assert!(login_needed());
+    assert!(matches!(
+        f.node.select(&request, &f.candidates),
+        SapPick::Reply { status: 429, .. }
+    ));
+}
+
+/// A thread refused on its only login works again once the account signs in.
+#[tokio::test]
+async fn a_new_sign_in_releases_a_thread_refused_on_its_only_login() {
+    let f = Fixture::new(Provider::Codex);
+    let request = f.request("signed-in-again", false, false, false);
+    let first = f.pick(&request);
+    let only: Vec<_> = f.candidates.iter().filter(|c| c.credential == first).cloned().collect();
+    f.node.on_outcome(&request, &first, &unauthorized());
+    assert!(matches!(
+        f.node.select(&request, &only),
+        SapPick::Reply { status: 429, .. }
+    ));
+    let mut renewed = (*f.rt.store().get(&first).unwrap()).clone();
+    renewed
+        .metadata
+        .insert("last_refresh".into(), serde_json::json!("2099-01-01T00:00:00Z"));
+    f.rt.store().upsert(renewed);
+    assert!(matches!(f.node.select(&request, &only), SapPick::Credential(c) if c == first));
+}
+
 #[tokio::test]
 async fn active_refresh_codex_exhaustion_recovers_from_usage_endpoint() {
     use std::sync::atomic::{AtomicBool, Ordering};

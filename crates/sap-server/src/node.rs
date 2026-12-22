@@ -39,6 +39,10 @@ pub(crate) struct State {
     /// Accounts this node holds an enabled login for, and whether its access token is
     /// still valid. Kept by `discover` so peer telemetry never reads the store.
     pub logins: BTreeMap<AccountId, bool>,
+    /// Credentials whose last attempt was refused as unauthorized. An account can have
+    /// several login files (a plan change names a new one), so one refused login only
+    /// revokes the account when no other login is left.
+    pub refused: BTreeSet<String>,
 }
 pub struct Node {
     pub(crate) self_weak: Weak<Node>,
@@ -272,6 +276,7 @@ pub fn install(rt: &Arc<Runtime>, path: &std::path::Path) -> anyhow::Result<Arc<
             upstream_at: BTreeMap::new(),
             sync,
             logins: BTreeMap::new(),
+            refused: BTreeSet::new(),
             failures: BTreeMap::new(),
             compacted: BTreeSet::new(),
             resend: BTreeSet::new(),
